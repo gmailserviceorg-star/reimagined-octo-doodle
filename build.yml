@@ -1,0 +1,102 @@
+# Put this file in your repo at:  .github/workflows/build.yml
+# Put grf.zip in the repo root (next to .github/). Then: Actions -> "Build Grand Roam APK" -> Run workflow.
+name: Build Grand Roam APK
+
+on:
+  push:
+    branches: [ main, master ]
+    paths: [ '*.zip', '.github/workflows/build.yml' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip project
+        run: |
+          ZIP=$(ls -1 *.zip 2>/dev/null | head -n1)
+          [ -n "$ZIP" ] || { echo "No .zip found in the repo root"; exit 1; }
+          echo "Unzipping $ZIP"
+          rm -rf work && mkdir work
+          unzip -q "$ZIP" -d work
+          if [ ! -d work/android ]; then
+            d=$(find work -maxdepth 2 -type d -name android | head -n1)
+            [ -n "$d" ] || { echo "android/ folder not found inside the zip"; exit 1; }
+            p=$(dirname "$d")
+            shopt -s dotglob
+            mv "$p"/* work/
+          fi
+          ls -la work
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Python packages
+        run: pip install numpy scipy pillow fonttools
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Blender
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y blender
+          blender --version | head -n 3
+
+      - name: Build models with Blender (car, props, 4 humans)
+        working-directory: work
+        run: python scripts/make_models.py
+
+      - name: Download font + drums, generate headers
+        working-directory: work
+        run: python scripts/gen_assets.py
+
+      - name: Download raylib 5.5 and switch its EGL context to OpenGL ES 3
+        working-directory: work/android/app/src/main/cpp
+        run: |
+          git clone --depth 1 --branch 5.5 https://github.com/raysan5/raylib.git raylib
+          F=raylib/src/platforms/rcore_android.c
+          grep -n "EGL_CONTEXT_CLIENT_VERSION" $F || true
+          sed -i 's/EGL_CONTEXT_CLIENT_VERSION, *2/EGL_CONTEXT_CLIENT_VERSION, 3/' $F
+          grep -n "EGL_CONTEXT_CLIENT_VERSION" $F || true
+
+      - name: Android SDK / NDK
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build APK
+        working-directory: work/android
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Collect APK
+        run: cp work/android/app/build/outputs/apk/debug/app-debug.apk grand-roam.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: grand-roam-apk
+          path: grand-roam.apk
+
+      # Direct download link for your phone: repo -> Releases -> "latest"
+      - name: Publish release
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Grand Roam (latest build)
+          prerelease: true
+          files: grand-roam.apk
