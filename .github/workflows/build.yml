@@ -49,11 +49,13 @@ jobs:
       - name: Install Blender
         run: |
           sudo apt-get update
-          sudo apt-get install -y blender
+          sudo apt-get install -y blender python3-numpy
           blender --version | head -n 3
 
       - name: Build models with Blender (car, props, 4 humans)
         working-directory: work
+        env:
+          PYTHONPATH: /usr/lib/python3/dist-packages
         run: python scripts/make_models.py
 
       - name: Download font + drums, generate headers
